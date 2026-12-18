@@ -1,0 +1,126 @@
+// Package handler implements the HTTP API of the loyalty service.
+package handler
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/mordvinx/gophermart/internal/repository"
+	"golang.org/x/crypto/bcrypt"
+)
+
+const sessionCookie = "session"
+const sessionLifetime = 30 * 24 * time.Hour
+
+// AuthStore is the storage contract for accounts and sessions.
+type AuthStore interface {
+	Register(context.Context, string, []byte, []byte, time.Time) error
+	Credentials(context.Context, string) (int64, []byte, error)
+	CreateSession(context.Context, int64, []byte, time.Time) error
+}
+
+// Handler serves requests using the supplied persistent storage.
+type Handler struct {
+	store AuthStore
+}
+
+// New creates a handler with the given storage.
+func New(store AuthStore) *Handler {
+	return &Handler{store: store}
+}
+
+// Router builds the loyalty service HTTP routes.
+func (h *Handler) Router() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/user/register", h.register)
+	mux.HandleFunc("POST /api/user/login", h.login)
+	return mux
+}
+
+type credentials struct {
+	Login    string `json:"login"`
+	Password string `json:"password"`
+}
+
+func readCredentials(w http.ResponseWriter, r *http.Request) (credentials, bool) {
+	var input credentials
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024))
+	if err := decoder.Decode(&input); err != nil ||
+		strings.TrimSpace(input.Login) == "" || input.Password == "" || len(input.Password) > 72 ||
+		decoder.Decode(new(any)) != io.EOF {
+		http.Error(w, "Invalid credentials format", http.StatusBadRequest)
+		return credentials{}, false
+	}
+	return input, true
+}
+
+func newSession() (string, []byte, time.Time) {
+	token := rand.Text()
+	hash := sha256.Sum256([]byte(token))
+	return token, hash[:], time.Now().Add(sessionLifetime)
+}
+
+func setSession(w http.ResponseWriter, r *http.Request, token string, expiresAt time.Time) {
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: token, Path: "/", HttpOnly: true,
+		Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode, Expires: expiresAt,
+	})
+	w.WriteHeader(http.StatusOK)
+}
+
+func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
+	input, ok := readCredentials(w, r)
+	if !ok {
+		return
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(input.Password), bcrypt.DefaultCost)
+	if err != nil {
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	token, tokenHash, expiresAt := newSession()
+	err = h.store.Register(r.Context(), input.Login, hash, tokenHash, expiresAt)
+	if errors.Is(err, repository.ErrLoginTaken) {
+		http.Error(w, http.StatusText(http.StatusConflict), http.StatusConflict)
+		return
+	}
+	if err != nil {
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	setSession(w, r, token, expiresAt)
+}
+
+func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
+	input, ok := readCredentials(w, r)
+	if !ok {
+		return
+	}
+	id, hash, err := h.store.Credentials(r.Context(), input.Login)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
+		return
+	}
+	if err != nil {
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	if bcrypt.CompareHashAndPassword(hash, []byte(input.Password)) != nil {
+		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
+		return
+	}
+	token, tokenHash, expiresAt := newSession()
+	if err := h.store.CreateSession(r.Context(), id, tokenHash, expiresAt); err != nil {
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	setSession(w, r, token, expiresAt)
+}
