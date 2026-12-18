@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -58,4 +59,36 @@ func TestPostgresAuth(t *testing.T) {
 	if loginID := sessionUser(request("/api/user/login", http.StatusOK)); loginID != id {
 		t.Fatalf("login returned user %d, want %d", loginID, id)
 	}
+
+	owner := request("/api/user/login", http.StatusOK).Result().Cookies()[0]
+	otherRegistration := httptest.NewRecorder()
+	router.ServeHTTP(otherRegistration, httptest.NewRequest(http.MethodPost, "/api/user/register", strings.NewReader(`{"login":"other-user","password":"password"}`)))
+	if otherRegistration.Code != http.StatusOK {
+		t.Fatalf("register other user: %d", otherRegistration.Code)
+	}
+	other := otherRegistration.Result().Cookies()[0]
+	orderRequest := func(method, body string, cookie *http.Cookie, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, "/api/user/orders", strings.NewReader(body))
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s orders: got %d, want %d", method, w.Code, status)
+		}
+		return w
+	}
+	orderRequest(http.MethodPost, "79927398713", owner, http.StatusAccepted)
+	orderRequest(http.MethodPost, "79927398713", other, http.StatusConflict)
+	orderRequest(http.MethodPost, "79927398713", owner, http.StatusOK)
+	orderRequest(http.MethodPost, "12345678903", owner, http.StatusAccepted)
+	w := orderRequest(http.MethodGet, "", owner, http.StatusOK)
+	var orders []repository.Order
+	if err := json.Unmarshal(w.Body.Bytes(), &orders); err != nil {
+		t.Fatal(err)
+	}
+	if len(orders) != 2 || orders[0].Number != "12345678903" || orders[1].Number != "79927398713" {
+		t.Fatalf("unexpected order history: %+v", orders)
+	}
+	orderRequest(http.MethodGet, "", other, http.StatusNoContent)
 }

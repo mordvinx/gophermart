@@ -20,20 +20,23 @@ import (
 const sessionCookie = "session"
 const sessionLifetime = 30 * 24 * time.Hour
 
-// AuthStore is the storage contract for accounts and sessions.
-type AuthStore interface {
+// Store is the storage contract for the loyalty service HTTP API.
+type Store interface {
 	Register(context.Context, string, []byte, []byte, time.Time) error
 	Credentials(context.Context, string) (int64, []byte, error)
 	CreateSession(context.Context, int64, []byte, time.Time) error
+	SessionUser(context.Context, []byte) (int64, error)
+	RegisterOrder(context.Context, int64, string) (bool, error)
+	ListOrders(context.Context, int64) ([]repository.Order, error)
 }
 
 // Handler serves requests using the supplied persistent storage.
 type Handler struct {
-	store AuthStore
+	store Store
 }
 
 // New creates a handler with the given storage.
-func New(store AuthStore) *Handler {
+func New(store Store) *Handler {
 	return &Handler{store: store}
 }
 
@@ -42,6 +45,8 @@ func (h *Handler) Router() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/user/register", h.register)
 	mux.HandleFunc("POST /api/user/login", h.login)
+	mux.HandleFunc("POST /api/user/orders", h.requireUser(h.registerOrder))
+	mux.HandleFunc("GET /api/user/orders", h.requireUser(h.listOrders))
 	return mux
 }
 
@@ -74,6 +79,27 @@ func setSession(w http.ResponseWriter, r *http.Request, token string, expiresAt 
 		Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode, Expires: expiresAt,
 	})
 	w.WriteHeader(http.StatusOK)
+}
+
+func (h *Handler) requireUser(next func(http.ResponseWriter, *http.Request, int64)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		cookie, err := r.Cookie(sessionCookie)
+		if err != nil || cookie.Value == "" {
+			http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
+			return
+		}
+		hash := sha256.Sum256([]byte(cookie.Value))
+		id, err := h.store.SessionUser(r.Context(), hash[:])
+		if errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
+			return
+		}
+		if err != nil {
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+			return
+		}
+		next(w, r, id)
+	}
 }
 
 func (h *Handler) register(w http.ResponseWriter, r *http.Request) {

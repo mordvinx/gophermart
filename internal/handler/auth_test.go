@@ -17,6 +17,7 @@ type fakeAuthStore struct {
 	login        string
 	passwordHash []byte
 	tokenHash    []byte
+	orders       []repository.Order
 }
 
 func (s *fakeAuthStore) Register(_ context.Context, login string, passwordHash, tokenHash []byte, _ time.Time) error {
@@ -37,6 +38,27 @@ func (s *fakeAuthStore) Credentials(_ context.Context, login string) (int64, []b
 func (s *fakeAuthStore) CreateSession(_ context.Context, _ int64, tokenHash []byte, _ time.Time) error {
 	s.tokenHash = tokenHash
 	return nil
+}
+
+func (s *fakeAuthStore) SessionUser(_ context.Context, hash []byte) (int64, error) {
+	if string(hash) != string(s.tokenHash) {
+		return 0, sql.ErrNoRows
+	}
+	return 1, nil
+}
+
+func (s *fakeAuthStore) RegisterOrder(_ context.Context, _ int64, number string) (bool, error) {
+	for _, order := range s.orders {
+		if order.Number == number {
+			return false, nil
+		}
+	}
+	s.orders = append(s.orders, repository.Order{Number: number, Status: "NEW", UploadedAt: time.Now()})
+	return true, nil
+}
+
+func (s *fakeAuthStore) ListOrders(_ context.Context, _ int64) ([]repository.Order, error) {
+	return s.orders, nil
 }
 
 func TestRegistrationAndLogin(t *testing.T) {
