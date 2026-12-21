@@ -1,0 +1,64 @@
+package handler
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/mordvinx/gophermart/internal/repository"
+)
+
+func TestBalanceAndWithdrawals(t *testing.T) {
+	hash := sha256.Sum256([]byte("session-token"))
+	store := &fakeAuthStore{tokenHash: hash[:], balance: repository.Balance{CurrentCents: 72998}}
+	router := New(store).Router()
+	request := func(method, path, body string, authenticated bool, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		if authenticated {
+			r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "session-token"})
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s %s: got status %d, want %d", method, path, w.Code, status)
+		}
+		return w
+	}
+	balancePath := "/api/user/balance"
+	withdrawPath := "/api/user/balance/withdraw"
+	historyPath := "/api/user/withdrawals"
+	request(http.MethodGet, balancePath, "", false, http.StatusUnauthorized)
+	request(http.MethodPost, withdrawPath, "{}", false, http.StatusUnauthorized)
+	request(http.MethodGet, historyPath, "", false, http.StatusUnauthorized)
+	request(http.MethodGet, historyPath, "", true, http.StatusNoContent)
+	w := request(http.MethodGet, balancePath, "", true, http.StatusOK)
+	var balance balanceResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &balance); err != nil || balance.Current != "729.98" || balance.Withdrawn != "0.00" {
+		t.Fatalf("initial balance %s: %v", w.Body, err)
+	}
+	request(http.MethodPost, withdrawPath, "{", true, http.StatusBadRequest)
+	request(http.MethodPost, withdrawPath, `{"order":"bad","sum":1}`, true, http.StatusUnprocessableEntity)
+	request(http.MethodPost, withdrawPath, `{"order":"79927398713","sum":0}`, true, http.StatusBadRequest)
+	request(http.MethodPost, withdrawPath, `{"order":"79927398713","sum":-1}`, true, http.StatusBadRequest)
+	request(http.MethodPost, withdrawPath, `{"order":"79927398713","sum":730}`, true, http.StatusPaymentRequired)
+	request(http.MethodPost, withdrawPath, `{"order":"79927398713","sum":200.25}`, true, http.StatusOK)
+	w = request(http.MethodGet, balancePath, "", true, http.StatusOK)
+	if err := json.Unmarshal(w.Body.Bytes(), &balance); err != nil || balance.Current != "529.73" || balance.Withdrawn != "200.25" {
+		t.Fatalf("remaining balance %s: %v", w.Body, err)
+	}
+	w = request(http.MethodGet, historyPath, "", true, http.StatusOK)
+	var withdrawals []withdrawalResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &withdrawals); err != nil || len(withdrawals) != 1 || withdrawals[0].Order != "79927398713" || withdrawals[0].Sum != "200.25" || withdrawals[0].ProcessedAt.IsZero() {
+		t.Fatalf("withdrawal history %s: %v", w.Body, err)
+	}
+	store.balanceErr = errors.New("database unavailable")
+	store.withdrawErr = store.balanceErr
+	request(http.MethodGet, balancePath, "", true, http.StatusInternalServerError)
+	request(http.MethodGet, historyPath, "", true, http.StatusInternalServerError)
+	request(http.MethodPost, withdrawPath, `{"order":"79927398713","sum":1}`, true, http.StatusInternalServerError)
+}

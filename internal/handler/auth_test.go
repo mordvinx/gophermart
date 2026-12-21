@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,9 +19,19 @@ type fakeAuthStore struct {
 	passwordHash []byte
 	tokenHash    []byte
 	orders       []repository.Order
+	balance      repository.Balance
+	withdrawals  []repository.Withdrawal
+	balanceErr   error
+	withdrawErr  error
+	authErr      error
+	sessionErr   error
+	orderErr     error
 }
 
 func (s *fakeAuthStore) Register(_ context.Context, login string, passwordHash, tokenHash []byte, _ time.Time) error {
+	if s.authErr != nil {
+		return s.authErr
+	}
 	if s.login == login {
 		return repository.ErrLoginTaken
 	}
@@ -29,6 +40,9 @@ func (s *fakeAuthStore) Register(_ context.Context, login string, passwordHash, 
 }
 
 func (s *fakeAuthStore) Credentials(_ context.Context, login string) (int64, []byte, error) {
+	if s.authErr != nil {
+		return 0, nil, s.authErr
+	}
 	if login != s.login {
 		return 0, nil, sql.ErrNoRows
 	}
@@ -36,11 +50,17 @@ func (s *fakeAuthStore) Credentials(_ context.Context, login string) (int64, []b
 }
 
 func (s *fakeAuthStore) CreateSession(_ context.Context, _ int64, tokenHash []byte, _ time.Time) error {
+	if s.sessionErr != nil {
+		return s.sessionErr
+	}
 	s.tokenHash = tokenHash
 	return nil
 }
 
 func (s *fakeAuthStore) SessionUser(_ context.Context, hash []byte) (int64, error) {
+	if s.sessionErr != nil {
+		return 0, s.sessionErr
+	}
 	if string(hash) != string(s.tokenHash) {
 		return 0, sql.ErrNoRows
 	}
@@ -48,6 +68,9 @@ func (s *fakeAuthStore) SessionUser(_ context.Context, hash []byte) (int64, erro
 }
 
 func (s *fakeAuthStore) RegisterOrder(_ context.Context, _ int64, number string) (bool, error) {
+	if s.orderErr != nil {
+		return false, s.orderErr
+	}
 	for _, order := range s.orders {
 		if order.Number == number {
 			return false, nil
@@ -58,7 +81,28 @@ func (s *fakeAuthStore) RegisterOrder(_ context.Context, _ int64, number string)
 }
 
 func (s *fakeAuthStore) ListOrders(_ context.Context, _ int64) ([]repository.Order, error) {
-	return s.orders, nil
+	return s.orders, s.orderErr
+}
+
+func (s *fakeAuthStore) Balance(_ context.Context, _ int64) (repository.Balance, error) {
+	return s.balance, s.balanceErr
+}
+
+func (s *fakeAuthStore) Withdraw(_ context.Context, _ int64, order string, cents int64) error {
+	if s.withdrawErr != nil {
+		return s.withdrawErr
+	}
+	if cents > s.balance.CurrentCents {
+		return repository.ErrInsufficientFunds
+	}
+	s.balance.CurrentCents -= cents
+	s.balance.WithdrawnCents += cents
+	s.withdrawals = append(s.withdrawals, repository.Withdrawal{Order: order, SumCents: cents, ProcessedAt: time.Now()})
+	return nil
+}
+
+func (s *fakeAuthStore) ListWithdrawals(_ context.Context, _ int64) ([]repository.Withdrawal, error) {
+	return s.withdrawals, s.balanceErr
 }
 
 func TestRegistrationAndLogin(t *testing.T) {
@@ -99,4 +143,10 @@ func TestRegistrationAndLogin(t *testing.T) {
 	if first == second {
 		t.Fatal("login should create a new session")
 	}
+	store.sessionErr = errors.New("database unavailable")
+	request("/api/user/login", input, http.StatusInternalServerError)
+	store.authErr = store.sessionErr
+	request("/api/user/login", input, http.StatusInternalServerError)
+	request("/api/user/register", input, http.StatusInternalServerError)
+	request("/api/user/login", "{", http.StatusBadRequest)
 }

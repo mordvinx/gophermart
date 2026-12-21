@@ -3,6 +3,7 @@ package handler
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -61,4 +62,11 @@ func TestOrders(t *testing.T) {
 	if len(orders) != 1 || orders[0].Number != "79927398713" || orders[0].Status != "NEW" {
 		t.Fatalf("unexpected orders: %+v", orders)
 	}
+	store.orderErr = repository.ErrOrderOwned
+	request(http.MethodPost, "79927398713", "session-token", http.StatusConflict)
+	store.orderErr = errors.New("database unavailable")
+	request(http.MethodPost, "79927398713", "session-token", http.StatusInternalServerError)
+	request(http.MethodGet, "", "session-token", http.StatusInternalServerError)
+	store.sessionErr = store.orderErr
+	request(http.MethodGet, "", "session-token", http.StatusInternalServerError)
 }

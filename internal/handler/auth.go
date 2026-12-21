@@ -28,6 +28,9 @@ type Store interface {
 	SessionUser(context.Context, []byte) (int64, error)
 	RegisterOrder(context.Context, int64, string) (bool, error)
 	ListOrders(context.Context, int64) ([]repository.Order, error)
+	Balance(context.Context, int64) (repository.Balance, error)
+	Withdraw(context.Context, int64, string, int64) error
+	ListWithdrawals(context.Context, int64) ([]repository.Withdrawal, error)
 }
 
 // Handler serves requests using the supplied persistent storage.
@@ -47,6 +50,9 @@ func (h *Handler) Router() http.Handler {
 	mux.HandleFunc("POST /api/user/login", h.login)
 	mux.HandleFunc("POST /api/user/orders", h.requireUser(h.registerOrder))
 	mux.HandleFunc("GET /api/user/orders", h.requireUser(h.listOrders))
+	mux.HandleFunc("GET /api/user/balance", h.requireUser(h.balance))
+	mux.HandleFunc("POST /api/user/balance/withdraw", h.requireUser(h.withdraw))
+	mux.HandleFunc("GET /api/user/withdrawals", h.requireUser(h.withdrawals))
 	return mux
 }
 

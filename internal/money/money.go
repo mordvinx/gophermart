@@ -4,6 +4,7 @@ package money
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 )
 
@@ -18,4 +19,9 @@ func Cents(value json.Number) (int64, error) {
 		return 0, errors.New("amount must be non-negative with at most two decimal places")
 	}
 	return amount.Num().Int64(), nil
+}
+
+// Points formats a non-negative number of hundredths exactly as a JSON number.
+func Points(cents int64) json.Number {
+	return json.Number(fmt.Sprintf("%d.%02d", cents/100, cents%100))
 }

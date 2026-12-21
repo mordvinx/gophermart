@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -112,5 +113,58 @@ func TestPostgresAuth(t *testing.T) {
 	pending, err = store.PendingOrders(context.Background())
 	if err != nil || len(pending) != 1 || pending[0] != "79927398713" {
 		t.Fatalf("pending orders after processing: %v, error: %v", pending, err)
+	}
+
+	balance, err := store.Balance(context.Background(), id)
+	if err != nil || balance.CurrentCents != 72998 || balance.WithdrawnCents != 0 {
+		t.Fatalf("balance after accrual: %+v, error: %v", balance, err)
+	}
+	// Each request can afford 400 points on its own, but both cannot succeed together.
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, number := range []string{"79927398713", "12345678903"} {
+		go func(number string) {
+			<-start
+			results <- store.Withdraw(context.Background(), id, number, 40000)
+		}(number)
+	}
+	close(start)
+	succeeded, rejected := 0, 0
+	for range 2 {
+		switch err := <-results; {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, repository.ErrInsufficientFunds):
+			rejected++
+		default:
+			t.Fatal(err)
+		}
+	}
+	if succeeded != 1 || rejected != 1 {
+		t.Fatalf("concurrent withdrawals: succeeded=%d rejected=%d", succeeded, rejected)
+	}
+	if err := store.Withdraw(context.Background(), id, "79927398713", 2998); err != nil {
+		t.Fatal(err)
+	}
+	balance, err = store.Balance(context.Background(), id)
+	if err != nil || balance.CurrentCents != 30000 || balance.WithdrawnCents != 42998 {
+		t.Fatalf("balance after withdrawals: %+v, error: %v", balance, err)
+	}
+	withdrawals, err := store.ListWithdrawals(context.Background(), id)
+	if err != nil || len(withdrawals) != 2 || withdrawals[0].SumCents != 2998 || withdrawals[1].SumCents != 40000 {
+		t.Fatalf("withdrawal history: %+v, error: %v", withdrawals, err)
+	}
+	otherHash := sha256.Sum256([]byte(other.Value))
+	otherID, err := store.SessionUser(context.Background(), otherHash[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherBalance, err := store.Balance(context.Background(), otherID)
+	if err != nil || otherBalance != (repository.Balance{}) {
+		t.Fatalf("other balance: %+v, error: %v", otherBalance, err)
+	}
+	otherWithdrawals, err := store.ListWithdrawals(context.Background(), otherID)
+	if err != nil || len(otherWithdrawals) != 0 {
+		t.Fatalf("other withdrawals: %+v, error: %v", otherWithdrawals, err)
 	}
 }
