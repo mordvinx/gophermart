@@ -65,3 +65,33 @@ func (p *Postgres) ListOrders(ctx context.Context, userID int64) ([]Order, error
 	}
 	return orders, rows.Err()
 }
+
+// PendingOrders returns order numbers that have not reached a final status.
+func (p *Postgres) PendingOrders(ctx context.Context) ([]string, error) {
+	rows, err := p.db.QueryContext(ctx, `
+		SELECT number FROM orders WHERE status IN ('NEW', 'PROCESSING')
+		ORDER BY uploaded_at
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var numbers []string
+	for rows.Next() {
+		var number string
+		if err := rows.Scan(&number); err != nil {
+			return nil, err
+		}
+		numbers = append(numbers, number)
+	}
+	return numbers, rows.Err()
+}
+
+// UpdateAccrual updates an unfinished order without overwriting a final result.
+func (p *Postgres) UpdateAccrual(ctx context.Context, number, status string, cents *int64) error {
+	_, err := p.db.ExecContext(ctx, `
+		UPDATE orders SET status = $2, accrual_cents = $3
+		WHERE number = $1 AND status IN ('NEW', 'PROCESSING')
+	`, number, status, cents)
+	return err
+}

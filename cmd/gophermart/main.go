@@ -9,6 +9,7 @@ import (
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/mordvinx/gophermart/internal/accrual"
 	"github.com/mordvinx/gophermart/internal/config"
 	"github.com/mordvinx/gophermart/internal/handler"
 	"github.com/mordvinx/gophermart/internal/repository"
@@ -26,6 +27,9 @@ func main() {
 	cancel()
 	if err != nil {
 		log.Fatal(err)
+	}
+	if cfg.AccrualAddress != "" {
+		go accrual.New(store, cfg.AccrualAddress).Run(context.Background())
 	}
 	if err := http.ListenAndServe(cfg.Address, handler.New(store).Router()); err != nil {
 		log.Fatal(err)

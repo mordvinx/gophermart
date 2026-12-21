@@ -1,0 +1,21 @@
+// Package money converts loyalty point amounts to integer hundredths.
+package money
+
+import (
+	"encoding/json"
+	"errors"
+	"math/big"
+)
+
+// Cents converts a decimal JSON number to an exact number of hundredths.
+func Cents(value json.Number) (int64, error) {
+	amount, ok := new(big.Rat).SetString(string(value))
+	if !ok {
+		return 0, errors.New("invalid amount")
+	}
+	amount.Mul(amount, big.NewRat(100, 1))
+	if !amount.IsInt() || !amount.Num().IsInt64() || amount.Sign() < 0 {
+		return 0, errors.New("amount must be non-negative with at most two decimal places")
+	}
+	return amount.Num().Int64(), nil
+}

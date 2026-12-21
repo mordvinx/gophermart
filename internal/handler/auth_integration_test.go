@@ -91,4 +91,26 @@ func TestPostgresAuth(t *testing.T) {
 		t.Fatalf("unexpected order history: %+v", orders)
 	}
 	orderRequest(http.MethodGet, "", other, http.StatusNoContent)
+
+	pending, err := store.PendingOrders(context.Background())
+	if err != nil || len(pending) != 2 {
+		t.Fatalf("pending orders: %v, error: %v", pending, err)
+	}
+	cents := int64(72998)
+	if err := store.UpdateAccrual(context.Background(), "12345678903", "PROCESSED", &cents); err != nil {
+		t.Fatal(err)
+	}
+	// A repeated calculation result must not alter an already processed order.
+	cents = 1
+	if err := store.UpdateAccrual(context.Background(), "12345678903", "PROCESSED", &cents); err != nil {
+		t.Fatal(err)
+	}
+	orders, err = store.ListOrders(context.Background(), id)
+	if err != nil || len(orders) != 2 || orders[0].Status != "PROCESSED" || orders[0].Accrual == nil || *orders[0].Accrual != 729.98 {
+		t.Fatalf("unexpected accrual after repeated update: %+v, error: %v", orders, err)
+	}
+	pending, err = store.PendingOrders(context.Background())
+	if err != nil || len(pending) != 1 || pending[0] != "79927398713" {
+		t.Fatalf("pending orders after processing: %v, error: %v", pending, err)
+	}
 }
