@@ -12,7 +12,7 @@ import (
 )
 
 func validOrderNumber(number string) bool {
-	if number == "" {
+	if number == "" || len(number) > 1024 {
 		return false
 	}
 	sum := 0

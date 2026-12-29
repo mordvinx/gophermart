@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,7 +15,7 @@ import (
 	"github.com/mordvinx/gophermart/internal/repository"
 )
 
-type fakeAuthStore struct {
+type fakeHandlerStore struct {
 	login        string
 	passwordHash []byte
 	tokenHash    []byte
@@ -28,7 +29,7 @@ type fakeAuthStore struct {
 	orderErr     error
 }
 
-func (s *fakeAuthStore) Register(_ context.Context, login string, passwordHash, tokenHash []byte, _ time.Time) error {
+func (s *fakeHandlerStore) Register(_ context.Context, login string, passwordHash, tokenHash []byte, _ time.Time) error {
 	if s.authErr != nil {
 		return s.authErr
 	}
@@ -39,7 +40,7 @@ func (s *fakeAuthStore) Register(_ context.Context, login string, passwordHash, 
 	return nil
 }
 
-func (s *fakeAuthStore) Credentials(_ context.Context, login string) (int64, []byte, error) {
+func (s *fakeHandlerStore) Credentials(_ context.Context, login string) (int64, []byte, error) {
 	if s.authErr != nil {
 		return 0, nil, s.authErr
 	}
@@ -49,7 +50,7 @@ func (s *fakeAuthStore) Credentials(_ context.Context, login string) (int64, []b
 	return 1, s.passwordHash, nil
 }
 
-func (s *fakeAuthStore) CreateSession(_ context.Context, _ int64, tokenHash []byte, _ time.Time) error {
+func (s *fakeHandlerStore) CreateSession(_ context.Context, _ int64, tokenHash []byte, _ time.Time) error {
 	if s.sessionErr != nil {
 		return s.sessionErr
 	}
@@ -57,7 +58,7 @@ func (s *fakeAuthStore) CreateSession(_ context.Context, _ int64, tokenHash []by
 	return nil
 }
 
-func (s *fakeAuthStore) SessionUser(_ context.Context, hash []byte) (int64, error) {
+func (s *fakeHandlerStore) SessionUser(_ context.Context, hash []byte) (int64, error) {
 	if s.sessionErr != nil {
 		return 0, s.sessionErr
 	}
@@ -67,7 +68,7 @@ func (s *fakeAuthStore) SessionUser(_ context.Context, hash []byte) (int64, erro
 	return 1, nil
 }
 
-func (s *fakeAuthStore) RegisterOrder(_ context.Context, _ int64, number string) (bool, error) {
+func (s *fakeHandlerStore) RegisterOrder(_ context.Context, _ int64, number string) (bool, error) {
 	if s.orderErr != nil {
 		return false, s.orderErr
 	}
@@ -80,33 +81,33 @@ func (s *fakeAuthStore) RegisterOrder(_ context.Context, _ int64, number string)
 	return true, nil
 }
 
-func (s *fakeAuthStore) ListOrders(_ context.Context, _ int64) ([]repository.Order, error) {
+func (s *fakeHandlerStore) ListOrders(_ context.Context, _ int64) ([]repository.Order, error) {
 	return s.orders, s.orderErr
 }
 
-func (s *fakeAuthStore) Balance(_ context.Context, _ int64) (repository.Balance, error) {
+func (s *fakeHandlerStore) Balance(_ context.Context, _ int64) (repository.Balance, error) {
 	return s.balance, s.balanceErr
 }
 
-func (s *fakeAuthStore) Withdraw(_ context.Context, _ int64, order string, cents int64) error {
+func (s *fakeHandlerStore) Withdraw(_ context.Context, _ int64, order string, cents int64) error {
 	if s.withdrawErr != nil {
 		return s.withdrawErr
 	}
-	if cents > s.balance.CurrentCents {
+	if s.balance.CurrentCents.Cmp(big.NewInt(cents)) < 0 {
 		return repository.ErrInsufficientFunds
 	}
-	s.balance.CurrentCents -= cents
-	s.balance.WithdrawnCents += cents
+	s.balance.CurrentCents.Sub(s.balance.CurrentCents, big.NewInt(cents))
+	s.balance.WithdrawnCents.Add(s.balance.WithdrawnCents, big.NewInt(cents))
 	s.withdrawals = append(s.withdrawals, repository.Withdrawal{Order: order, SumCents: cents, ProcessedAt: time.Now()})
 	return nil
 }
 
-func (s *fakeAuthStore) ListWithdrawals(_ context.Context, _ int64) ([]repository.Withdrawal, error) {
+func (s *fakeHandlerStore) ListWithdrawals(_ context.Context, _ int64) ([]repository.Withdrawal, error) {
 	return s.withdrawals, s.balanceErr
 }
 
 func TestRegistrationAndLogin(t *testing.T) {
-	store := &fakeAuthStore{}
+	store := &fakeHandlerStore{}
 	router := New(store).Router()
 	request := func(path, body string, status int) *httptest.ResponseRecorder {
 		t.Helper()

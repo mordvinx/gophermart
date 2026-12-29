@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,9 +25,10 @@ type Store interface {
 
 // Poller reads outstanding orders and queries the accrual service.
 type Poller struct {
-	store   Store
-	address string
-	client  *http.Client
+	store    Store
+	address  string
+	client   *http.Client
+	resumeAt string
 }
 
 // New constructs a poller for the given accrual service.
@@ -58,6 +60,10 @@ func (p *Poller) poll(ctx context.Context) time.Duration {
 		log.Printf("load pending orders: %v", err)
 		return pollInterval
 	}
+	if index := slices.Index(numbers, p.resumeAt); index > 0 {
+		numbers = slices.Concat(numbers[index:], numbers[:index])
+	}
+	p.resumeAt = ""
 	for _, number := range numbers {
 		if ctx.Err() != nil {
 			break
@@ -67,6 +73,7 @@ func (p *Poller) poll(ctx context.Context) time.Duration {
 			log.Printf("check accrual for order %s: %v", number, err)
 		}
 		if delay > 0 {
+			p.resumeAt = number
 			return delay
 		}
 	}

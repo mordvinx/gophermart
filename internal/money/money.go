@@ -25,3 +25,10 @@ func Cents(value json.Number) (int64, error) {
 func Points(cents int64) json.Number {
 	return json.Number(fmt.Sprintf("%d.%02d", cents/100, cents%100))
 }
+
+// TotalPoints formats a non-negative total in hundredths without an integer size limit.
+func TotalPoints(cents *big.Int) json.Number {
+	whole, fraction := new(big.Int), new(big.Int)
+	whole.QuoRem(cents, big.NewInt(100), fraction)
+	return json.Number(fmt.Sprintf("%s.%02d", whole, fraction.Int64()))
+}

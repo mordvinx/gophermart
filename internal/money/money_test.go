@@ -2,6 +2,7 @@ package money
 
 import (
 	"encoding/json"
+	"math/big"
 	"testing"
 )
 
@@ -24,5 +25,12 @@ func TestCents(t *testing.T) {
 		if got != tc.want || (err == nil) != tc.valid {
 			t.Errorf("Cents(%q) = %d, %v; want %d, valid=%t", tc.value, got, err, tc.want, tc.valid)
 		}
+	}
+}
+
+func TestTotalPoints(t *testing.T) {
+	cents := new(big.Int).Add(big.NewInt(9223372036854775807), big.NewInt(42))
+	if got := TotalPoints(cents); got != "92233720368547758.49" {
+		t.Fatalf("TotalPoints = %s", got)
 	}
 }

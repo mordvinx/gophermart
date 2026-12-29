@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math/big"
 	"time"
 )
 
@@ -12,8 +13,8 @@ var ErrInsufficientFunds = errors.New("insufficient funds")
 
 // Balance contains the available and withdrawn amounts in hundredths.
 type Balance struct {
-	CurrentCents   int64
-	WithdrawnCents int64
+	CurrentCents   *big.Int
+	WithdrawnCents *big.Int
 }
 
 // Withdrawal describes a completed deduction of loyalty points.
@@ -30,11 +31,19 @@ const balanceQuery = `
 `
 
 func readBalance(row *sql.Row) (Balance, error) {
-	var accrued, withdrawn int64
+	var accrued, withdrawn string
 	if err := row.Scan(&accrued, &withdrawn); err != nil {
 		return Balance{}, err
 	}
-	return Balance{CurrentCents: accrued - withdrawn, WithdrawnCents: withdrawn}, nil
+	total, ok := new(big.Int).SetString(accrued, 10)
+	if !ok {
+		return Balance{}, errors.New("invalid accrued amount")
+	}
+	spent, ok := new(big.Int).SetString(withdrawn, 10)
+	if !ok {
+		return Balance{}, errors.New("invalid withdrawn amount")
+	}
+	return Balance{CurrentCents: total.Sub(total, spent), WithdrawnCents: spent}, nil
 }
 
 // Balance returns the account balance and total completed withdrawals.
@@ -58,7 +67,7 @@ func (p *Postgres) Withdraw(ctx context.Context, userID int64, order string, cen
 	if err != nil {
 		return err
 	}
-	if balance.CurrentCents < cents {
+	if balance.CurrentCents.Cmp(big.NewInt(cents)) < 0 {
 		return ErrInsufficientFunds
 	}
 	if _, err := tx.ExecContext(ctx, `

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,7 +15,7 @@ import (
 
 func TestBalanceAndWithdrawals(t *testing.T) {
 	hash := sha256.Sum256([]byte("session-token"))
-	store := &fakeAuthStore{tokenHash: hash[:], balance: repository.Balance{CurrentCents: 72998}}
+	store := &fakeHandlerStore{tokenHash: hash[:], balance: repository.Balance{CurrentCents: big.NewInt(72998), WithdrawnCents: big.NewInt(0)}}
 	router := New(store).Router()
 	request := func(method, path, body string, authenticated bool, status int) *httptest.ResponseRecorder {
 		t.Helper()

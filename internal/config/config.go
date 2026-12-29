@@ -15,11 +15,16 @@ type Config struct {
 
 // Load parses flags and applies environment variables with higher priority.
 func Load() Config {
+	return parse(os.Args[1:], flag.ExitOnError)
+}
+
+func parse(args []string, errorHandling flag.ErrorHandling) Config {
 	var cfg Config
-	flag.StringVar(&cfg.Address, "a", ":8080", "HTTP server address")
-	flag.StringVar(&cfg.DatabaseURI, "d", "", "PostgreSQL connection URI")
-	flag.StringVar(&cfg.AccrualAddress, "r", "", "Accrual service address")
-	flag.Parse()
+	flags := flag.NewFlagSet("gophermart", errorHandling)
+	flags.StringVar(&cfg.Address, "a", ":8080", "HTTP server address")
+	flags.StringVar(&cfg.DatabaseURI, "d", "", "PostgreSQL connection URI")
+	flags.StringVar(&cfg.AccrualAddress, "r", "", "Accrual service address")
+	_ = flags.Parse(args)
 	if value := os.Getenv("RUN_ADDRESS"); value != "" {
 		cfg.Address = value
 	}

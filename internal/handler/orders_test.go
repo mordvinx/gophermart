@@ -23,6 +23,8 @@ func TestValidOrderNumber(t *testing.T) {
 		{"79927398714", false},
 		{"abc", false},
 		{"", false},
+		{strings.Repeat("0", 1024), true},
+		{strings.Repeat("0", 1025), false},
 	} {
 		if validOrderNumber(tc.number) != tc.valid {
 			t.Errorf("validOrderNumber(%q) = %t, want %t", tc.number, !tc.valid, tc.valid)
@@ -32,7 +34,7 @@ func TestValidOrderNumber(t *testing.T) {
 
 func TestOrders(t *testing.T) {
 	hash := sha256.Sum256([]byte("session-token"))
-	store := &fakeAuthStore{tokenHash: hash[:]}
+	store := &fakeHandlerStore{tokenHash: hash[:]}
 	router := New(store).Router()
 	request := func(method, body, token string, status int) *httptest.ResponseRecorder {
 		t.Helper()

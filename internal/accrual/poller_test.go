@@ -85,17 +85,23 @@ func TestPoll(t *testing.T) {
 func TestPollStopsOnRateLimit(t *testing.T) {
 	store := &fakeStore{numbers: []string{"123", "456"}}
 	poller := New(store, "http://accrual")
-	calls := 0
-	poller.client.Transport = transportFunc(func(*http.Request) (*http.Response, error) {
-		calls++
+	var calls []string
+	poller.client.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.URL.Path)
+		if len(calls) == 1 {
+			return &http.Response{StatusCode: http.StatusNoContent, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}
 		return &http.Response{
 			StatusCode: http.StatusTooManyRequests,
 			Header:     http.Header{"Retry-After": []string{"3"}},
 			Body:       io.NopCloser(strings.NewReader("")),
 		}, nil
 	})
-	if delay := poller.poll(context.Background()); delay != 3*time.Second || calls != 1 {
-		t.Fatalf("delay=%v, calls=%d", delay, calls)
+	if delay := poller.poll(context.Background()); delay != 3*time.Second || len(calls) != 2 {
+		t.Fatalf("delay=%v, calls=%v", delay, calls)
+	}
+	if delay := poller.poll(context.Background()); delay != 3*time.Second || len(calls) != 3 || calls[2] != "/api/orders/456" {
+		t.Fatalf("next poll delay=%v, calls=%v", delay, calls)
 	}
 	poller.client.Transport = transportFunc(func(*http.Request) (*http.Response, error) {
 		return nil, errors.New("unavailable")

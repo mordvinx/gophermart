@@ -3,8 +3,11 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/mordvinx/gophermart/internal/money"
 )
 
 // ErrOrderOwned reports that an order belongs to a different user.
@@ -12,10 +15,10 @@ var ErrOrderOwned = errors.New("order belongs to another user")
 
 // Order describes an uploaded order and its loyalty accrual.
 type Order struct {
-	Number     string    `json:"number"`
-	Status     string    `json:"status"`
-	Accrual    *float64  `json:"accrual,omitempty"`
-	UploadedAt time.Time `json:"uploaded_at"`
+	Number     string       `json:"number"`
+	Status     string       `json:"status"`
+	Accrual    *json.Number `json:"accrual,omitempty"`
+	UploadedAt time.Time    `json:"uploaded_at"`
 }
 
 // RegisterOrder saves a new order and returns whether it was newly created.
@@ -44,7 +47,7 @@ func (p *Postgres) RegisterOrder(ctx context.Context, userID int64, number strin
 // ListOrders returns the user's orders, newest first.
 func (p *Postgres) ListOrders(ctx context.Context, userID int64) ([]Order, error) {
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT number, status, accrual_cents / 100.0, uploaded_at FROM orders
+		SELECT number, status, accrual_cents, uploaded_at FROM orders
 		WHERE user_id = $1 ORDER BY uploaded_at DESC, number DESC
 	`, userID)
 	if err != nil {
@@ -54,12 +57,13 @@ func (p *Postgres) ListOrders(ctx context.Context, userID int64) ([]Order, error
 	var orders []Order
 	for rows.Next() {
 		var order Order
-		var accrual sql.NullFloat64
+		var accrual sql.NullInt64
 		if err := rows.Scan(&order.Number, &order.Status, &accrual, &order.UploadedAt); err != nil {
 			return nil, err
 		}
 		if accrual.Valid {
-			order.Accrual = &accrual.Float64
+			points := money.Points(accrual.Int64)
+			order.Accrual = &points
 		}
 		orders = append(orders, order)
 	}

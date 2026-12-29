@@ -24,8 +24,8 @@ func (h *Handler) balance(w http.ResponseWriter, r *http.Request, userID int64) 
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(balanceResponse{
-		Current:   money.Points(balance.CurrentCents),
-		Withdrawn: money.Points(balance.WithdrawnCents),
+		Current:   money.TotalPoints(balance.CurrentCents),
+		Withdrawn: money.TotalPoints(balance.WithdrawnCents),
 	})
 }
 

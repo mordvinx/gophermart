@@ -2,17 +2,22 @@ package handler
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/mordvinx/gophermart/internal/repository"
 )
 
@@ -21,10 +26,30 @@ func TestPostgresAuth(t *testing.T) {
 	if dsn == "" {
 		t.Skip("set GOPHERMART_TEST_DATABASE_URI to an empty test database")
 	}
-	db, err := sql.Open("pgx", dsn)
+	admin, err := sql.Open("pgx", dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer admin.Close()
+	var suffix [8]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		t.Fatal(err)
+	}
+	schema := "gophermart_test_" + hex.EncodeToString(suffix[:])
+	if _, err := admin.Exec("CREATE SCHEMA " + schema); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := admin.Exec("DROP SCHEMA " + schema + " CASCADE"); err != nil {
+			t.Error(err)
+		}
+	}()
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.RuntimeParams["search_path"] = schema
+	db := stdlib.OpenDB(*cfg)
 	defer db.Close()
 	store, err := repository.NewPostgres(context.Background(), db)
 	if err != nil {
@@ -107,7 +132,7 @@ func TestPostgresAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	orders, err = store.ListOrders(context.Background(), id)
-	if err != nil || len(orders) != 2 || orders[0].Status != "PROCESSED" || orders[0].Accrual == nil || *orders[0].Accrual != 729.98 {
+	if err != nil || len(orders) != 2 || orders[0].Status != "PROCESSED" || orders[0].Accrual == nil || *orders[0].Accrual != "729.98" {
 		t.Fatalf("unexpected accrual after repeated update: %+v, error: %v", orders, err)
 	}
 	pending, err = store.PendingOrders(context.Background())
@@ -116,7 +141,7 @@ func TestPostgresAuth(t *testing.T) {
 	}
 
 	balance, err := store.Balance(context.Background(), id)
-	if err != nil || balance.CurrentCents != 72998 || balance.WithdrawnCents != 0 {
+	if err != nil || balance.CurrentCents.Cmp(big.NewInt(72998)) != 0 || balance.WithdrawnCents.Sign() != 0 {
 		t.Fatalf("balance after accrual: %+v, error: %v", balance, err)
 	}
 	// Each request can afford 400 points on its own, but both cannot succeed together.
@@ -147,7 +172,7 @@ func TestPostgresAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	balance, err = store.Balance(context.Background(), id)
-	if err != nil || balance.CurrentCents != 30000 || balance.WithdrawnCents != 42998 {
+	if err != nil || balance.CurrentCents.Cmp(big.NewInt(30000)) != 0 || balance.WithdrawnCents.Cmp(big.NewInt(42998)) != 0 {
 		t.Fatalf("balance after withdrawals: %+v, error: %v", balance, err)
 	}
 	withdrawals, err := store.ListWithdrawals(context.Background(), id)
@@ -160,11 +185,33 @@ func TestPostgresAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	otherBalance, err := store.Balance(context.Background(), otherID)
-	if err != nil || otherBalance != (repository.Balance{}) {
+	if err != nil || otherBalance.CurrentCents.Sign() != 0 || otherBalance.WithdrawnCents.Sign() != 0 {
 		t.Fatalf("other balance: %+v, error: %v", otherBalance, err)
 	}
 	otherWithdrawals, err := store.ListWithdrawals(context.Background(), otherID)
 	if err != nil || len(otherWithdrawals) != 0 {
 		t.Fatalf("other withdrawals: %+v, error: %v", otherWithdrawals, err)
 	}
+	// Multiple individually valid accruals can exceed the range of int64.
+	for _, number := range []string{"1", "2"} {
+		if _, err := store.RegisterOrder(context.Background(), id, number); err != nil {
+			t.Fatal(err)
+		}
+		amount := int64(math.MaxInt64)
+		if err := store.UpdateAccrual(context.Background(), number, "PROCESSED", &amount); err != nil {
+			t.Fatal(err)
+		}
+	}
+	largeOrders, err := store.ListOrders(context.Background(), id)
+	if err != nil || len(largeOrders) != 4 || largeOrders[0].Accrual == nil || *largeOrders[0].Accrual != "92233720368547758.07" {
+		t.Fatalf("large orders: %+v, error: %v", largeOrders, err)
+	}
+	if err := store.Withdraw(context.Background(), id, "12345678903", math.MaxInt64); err != nil {
+		t.Fatal(err)
+	}
+	largeBalance, err := store.Balance(context.Background(), id)
+	if err != nil || largeBalance.CurrentCents.String() != "9223372036854805807" || largeBalance.WithdrawnCents.String() != "9223372036854818805" {
+		t.Fatalf("large balance: %+v, error: %v", largeBalance, err)
+	}
+
 }
