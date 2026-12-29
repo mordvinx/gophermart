@@ -63,3 +63,35 @@ func TestBalanceAndWithdrawals(t *testing.T) {
 	request(http.MethodGet, historyPath, "", true, http.StatusInternalServerError)
 	request(http.MethodPost, withdrawPath, `{"order":"79927398713","sum":1}`, true, http.StatusInternalServerError)
 }
+
+func TestWithdrawalIdempotencyHeader(t *testing.T) {
+	hash := sha256.Sum256([]byte("session-token"))
+	store := &fakeHandlerStore{tokenHash: hash[:], balance: repository.Balance{CurrentCents: big.NewInt(1000), WithdrawnCents: big.NewInt(0)}}
+	router := New(store).Router()
+	request := func(keys ...string) int {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "/api/user/balance/withdraw", strings.NewReader(`{"order":"79927398713","sum":1}`))
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "session-token"})
+		for _, key := range keys {
+			r.Header.Add("Idempotency-Key", key)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		return w.Code
+	}
+	for _, keys := range [][]string{{""}, {strings.Repeat("a", 256)}, {"one", "two"}} {
+		if status := request(keys...); status != http.StatusBadRequest {
+			t.Errorf("invalid key returned %d", status)
+		}
+	}
+	if len(store.withdrawals) != 0 {
+		t.Fatal("invalid keys created withdrawals")
+	}
+	if status := request("payment-1"); status != http.StatusOK || store.withdrawKey != "payment-1" {
+		t.Fatalf("valid key returned %d, received key %q", status, store.withdrawKey)
+	}
+	store.withdrawErr = repository.ErrIdempotencyConflict
+	if status := request("payment-1"); status != http.StatusConflict {
+		t.Fatalf("conflicting key returned %d", status)
+	}
+}

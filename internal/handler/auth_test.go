@@ -24,6 +24,7 @@ type fakeHandlerStore struct {
 	withdrawals  []repository.Withdrawal
 	balanceErr   error
 	withdrawErr  error
+	withdrawKey  string
 	authErr      error
 	sessionErr   error
 	orderErr     error
@@ -89,7 +90,8 @@ func (s *fakeHandlerStore) Balance(_ context.Context, _ int64) (repository.Balan
 	return s.balance, s.balanceErr
 }
 
-func (s *fakeHandlerStore) Withdraw(_ context.Context, _ int64, order string, cents int64) error {
+func (s *fakeHandlerStore) Withdraw(_ context.Context, _ int64, order string, cents int64, key string) error {
+	s.withdrawKey = key
 	if s.withdrawErr != nil {
 		return s.withdrawErr
 	}

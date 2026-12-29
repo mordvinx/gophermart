@@ -150,7 +150,7 @@ func TestPostgresAuth(t *testing.T) {
 	for _, number := range []string{"79927398713", "12345678903"} {
 		go func(number string) {
 			<-start
-			results <- store.Withdraw(context.Background(), id, number, 40000)
+			results <- store.Withdraw(context.Background(), id, number, 40000, "")
 		}(number)
 	}
 	close(start)
@@ -168,7 +168,7 @@ func TestPostgresAuth(t *testing.T) {
 	if succeeded != 1 || rejected != 1 {
 		t.Fatalf("concurrent withdrawals: succeeded=%d rejected=%d", succeeded, rejected)
 	}
-	if err := store.Withdraw(context.Background(), id, "79927398713", 2998); err != nil {
+	if err := store.Withdraw(context.Background(), id, "79927398713", 2998, ""); err != nil {
 		t.Fatal(err)
 	}
 	balance, err = store.Balance(context.Background(), id)
@@ -206,12 +206,77 @@ func TestPostgresAuth(t *testing.T) {
 	if err != nil || len(largeOrders) != 4 || largeOrders[0].Accrual == nil || *largeOrders[0].Accrual != "92233720368547758.07" {
 		t.Fatalf("large orders: %+v, error: %v", largeOrders, err)
 	}
-	if err := store.Withdraw(context.Background(), id, "12345678903", math.MaxInt64); err != nil {
+	if err := store.Withdraw(context.Background(), id, "12345678903", math.MaxInt64, ""); err != nil {
 		t.Fatal(err)
 	}
 	largeBalance, err := store.Balance(context.Background(), id)
 	if err != nil || largeBalance.CurrentCents.String() != "9223372036854805807" || largeBalance.WithdrawnCents.String() != "9223372036854818805" {
 		t.Fatalf("large balance: %+v, error: %v", largeBalance, err)
+	}
+
+	// Concurrent retries with the same key must deduct points exactly once.
+	withdrawRequest := func(cookie *http.Cookie, order, amount, key string) int {
+		r := httptest.NewRequest(http.MethodPost, "/api/user/balance/withdraw", strings.NewReader(`{"order":"`+order+`","sum":`+amount+`}`))
+		r.AddCookie(cookie)
+		r.Header.Set("Idempotency-Key", key)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		return w.Code
+	}
+	statuses := make(chan int, 2)
+	start = make(chan struct{})
+	for range 2 {
+		go func() {
+			<-start
+			statuses <- withdrawRequest(owner, "79927398713", "1.25", "payment-1")
+		}()
+	}
+	close(start)
+	for range 2 {
+		if status := <-statuses; status != http.StatusOK {
+			t.Fatalf("concurrent retry returned %d", status)
+		}
+	}
+	if status := withdrawRequest(owner, "79927398713", "1.250", "payment-1"); status != http.StatusOK {
+		t.Fatalf("repeat withdrawal returned %d", status)
+	}
+	if status := withdrawRequest(owner, "79927398713", "2.25", "payment-1"); status != http.StatusConflict {
+		t.Fatalf("conflicting amount returned %d", status)
+	}
+	if status := withdrawRequest(owner, "12345678903", "1.25", "payment-1"); status != http.StatusConflict {
+		t.Fatalf("conflicting order returned %d", status)
+	}
+	if status := withdrawRequest(owner, "79927398713", "1.25", "payment-2"); status != http.StatusOK {
+		t.Fatalf("new key returned %d", status)
+	}
+	finalBalance, err := store.Balance(context.Background(), id)
+	if err != nil || finalBalance.CurrentCents.Cmp(new(big.Int).Sub(largeBalance.CurrentCents, big.NewInt(250))) != 0 {
+		t.Fatalf("balance after retried withdrawals: %+v, error: %v", finalBalance, err)
+	}
+	withdrawals, err = store.ListWithdrawals(context.Background(), id)
+	if err != nil || len(withdrawals) != 5 {
+		t.Fatalf("withdrawals after retry: %+v, error: %v", withdrawals, err)
+	}
+
+	// A key is scoped to the authenticated user and only successful operations consume it.
+	if status := withdrawRequest(other, "79927398713", "1.25", "payment-1"); status != http.StatusPaymentRequired {
+		t.Fatalf("insufficient funds returned %d", status)
+	}
+	if _, err := store.RegisterOrder(context.Background(), otherID, "3"); err != nil {
+		t.Fatal(err)
+	}
+	otherAccrual := int64(125)
+	if err := store.UpdateAccrual(context.Background(), "3", "PROCESSED", &otherAccrual); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if status := withdrawRequest(other, "79927398713", "1.25", "payment-1"); status != http.StatusOK {
+			t.Fatalf("other user's withdrawal returned %d", status)
+		}
+	}
+	otherWithdrawals, err = store.ListWithdrawals(context.Background(), otherID)
+	if err != nil || len(otherWithdrawals) != 1 {
+		t.Fatalf("other user's withdrawals: %+v, error: %v", otherWithdrawals, err)
 	}
 
 }

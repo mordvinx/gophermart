@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/mordvinx/gophermart/internal/money"
@@ -50,7 +51,16 @@ func (h *Handler) withdraw(w http.ResponseWriter, r *http.Request, userID int64)
 		http.Error(w, "Invalid withdrawal amount", http.StatusBadRequest)
 		return
 	}
-	err = h.store.Withdraw(r.Context(), userID, input.Order, cents)
+	keys := r.Header.Values("Idempotency-Key")
+	if len(keys) > 1 || (len(keys) == 1 && (strings.TrimSpace(keys[0]) == "" || len(keys[0]) > 255)) {
+		http.Error(w, "Invalid idempotency key", http.StatusBadRequest)
+		return
+	}
+	err = h.store.Withdraw(r.Context(), userID, input.Order, cents, r.Header.Get("Idempotency-Key"))
+	if errors.Is(err, repository.ErrIdempotencyConflict) {
+		http.Error(w, http.StatusText(http.StatusConflict), http.StatusConflict)
+		return
+	}
 	if errors.Is(err, repository.ErrInsufficientFunds) {
 		http.Error(w, http.StatusText(http.StatusPaymentRequired), http.StatusPaymentRequired)
 		return

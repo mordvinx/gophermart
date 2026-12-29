@@ -29,7 +29,7 @@ type Store interface {
 	RegisterOrder(context.Context, int64, string) (bool, error)
 	ListOrders(context.Context, int64) ([]repository.Order, error)
 	Balance(context.Context, int64) (repository.Balance, error)
-	Withdraw(context.Context, int64, string, int64) error
+	Withdraw(context.Context, int64, string, int64, string) error
 	ListWithdrawals(context.Context, int64) ([]repository.Withdrawal, error)
 }
 
